@@ -20,6 +20,11 @@ from packaging.tags import sys_tags
 from packaging.utils import parse_wheel_filename
 
 
+ROOT = Path(__file__).resolve().parents[2]
+with (ROOT / "pyproject.toml").open("rb") as manifest:
+    RELEASE = tomllib.load(manifest)["project"]["version"]
+
+
 def require(ok):
     if not ok:
         raise ValueError("Package invariant failed")
@@ -27,7 +32,7 @@ def require(ok):
 
 def check_tag(name, runner, version):
     package, release, build, tags = parse_wheel_filename(name)
-    require(package == "ferrec" and str(release) == "0.8.0" and not build)
+    require(package == "ferrec" and str(release) == RELEASE and not build)
     abi = "cp" + version.replace(".", "")
     pattern = {
         "ubuntu-24.04-arm": r"manylinux_2_34_aarch64",
@@ -82,7 +87,7 @@ def inspect_files(files, root):
 
 def metadata(data):
     m = BytesParser().parsebytes(data)
-    require(m["Name"] == "ferrec" and m["Version"] == "0.8.0")
+    require(m["Name"] == "ferrec" and m["Version"] == RELEASE)
     require(m["License-Expression"] == "MIT" and m["License-File"] == "LICENSE")
     require("Private :: Do Not Upload" in m.get_all("Classifier", []))
     require(
@@ -154,7 +159,7 @@ def contents(path, root, tags):
         require(archive.testzip() is None)
         require(all((i.external_attr >> 28) != 10 for i in archive.infolist()))
         files = {n: archive.read(n) for n in archive.namelist()}
-    prefix = "ferrec-0.8.0.dist-info/"
+    prefix = f"ferrec-{RELEASE}.dist-info/"
     native = [
         n
         for n in files
@@ -200,12 +205,13 @@ def contents(path, root, tags):
 
 
 def sdist(path, root):
+    require(path.name == f"ferrec-{RELEASE}.tar.gz")
     with tarfile.open(path) as archive:
         paths(archive.getnames())
         require(
             all(
                 m.isfile()
-                and m.name.startswith("ferrec-0.8.0/")
+                and m.name.startswith(f"ferrec-{RELEASE}/")
                 and not m.uname
                 and not m.gname
                 for m in archive
@@ -236,17 +242,19 @@ def sdist(path, root):
 
 if __name__ == "__main__":
     try:
-        root = Path(__file__).resolve().parents[2]
+        if sys.argv[1] == "--version":
+            print(RELEASE)
+            sys.exit(0)
         artifact = Path(sys.argv[1])
         if artifact.suffix == ".whl":
             wheel(
                 artifact,
-                root,
+                ROOT,
                 os.environ["EXPECTED_RUNNER"],
                 os.environ["EXPECTED_PYTHON"],
             )
         else:
-            sdist(artifact, root)
+            sdist(artifact, ROOT)
     except (
         OSError,
         ValueError,

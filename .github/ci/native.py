@@ -56,7 +56,7 @@ def environment(folder):
     return folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def exercise(artifact, folder):
+def exercise(artifact, folder, release):
     py = environment(folder)
     run(
         "Install package and binary dependencies",
@@ -81,8 +81,9 @@ from importlib.metadata import version
 from pathlib import Path
 assert sys.prefix!=sys.base_prefix and not sysconfig.get_config_var("Py_GIL_DISABLED")
 assert all(Path(m.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()) for m in (ferrec,ferrec._native,numpy,scipy))
-assert version("ferrec")=="0.8.0"
+assert version("ferrec")==sys.argv[1]
 """,
+        release,
         cwd=folder,
     )
     run(
@@ -201,8 +202,9 @@ def main():
         )
         check_policy(report)
     check = [tools, "-B", ROOT / ".github/ci/verify.py"]
+    release = run("Read project version", *check, "--version").decode().strip()
     run_check(check, wheel)
-    exercise(wheel, work / "wheel")
+    exercise(wheel, work / "wheel", release)
     if VERSION == "3.12":
         run(
             "Build sdist",
@@ -218,7 +220,7 @@ def main():
         (archive,) = dist.glob("*.tar.gz")
         run_check(check, archive)
         os.environ["CARGO_TARGET_DIR"] = str(work / "sdist-target")
-        exercise(archive, work / "sdist")
+        exercise(archive, work / "sdist", release)
 
 
 def run_check(command, artifact):
