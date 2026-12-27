@@ -1,0 +1,10 @@
+[package]
+name = "ferrec"
+version = "0.8.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+nalgebra = "0.33"
+rayon = "1.10"

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["maturin>=1.17.1,<2"]
+build-backend = "maturin"
+
+[project]
+name = "ferrec"
+version = "0.8.0"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+description = "CPU recommenders for implicit feedback with a Rust core"
+classifiers = ["Private :: Do Not Upload"]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10"]
+
+[tool.maturin]
+include = [{ path = "examples/recommend.py", format = "sdist" }]
+bindings = "pyo3"
+python-source = "python"
+module-name = "ferrec._native"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

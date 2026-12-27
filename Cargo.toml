@@ -1,0 +1,22 @@
+[package]
+name = "ferrec-python"
+version = "0.8.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+test = false
+
+[dependencies]
+pyo3 = { version = "0.25", features = ["extension-module"] }
+nalgebra = "0.33"
+rayon = "1.10"
+ferrec = { path = "core" }
+
+[workspace]
+members = ["core"]
+default-members = [".", "core"]
+resolver = "2"
