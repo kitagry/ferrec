@@ -141,3 +141,14 @@ def test_double_precision_known_row():
     x.data[1] = np.nan
     with pytest.raises(ValueError):
         model.recommend(0, x)
+
+
+def test_batch_swapped_indices():
+    model = cp.Model([[1.0]], [[2.0], [3.0]])
+    users = [0] * 8
+    ptr = np.arange(9, dtype=np.int32)
+    ids = np.arange(8, dtype=np.int32) % 2
+    expected = model._model.batch(users, ptr, ids, 1, None)
+    swapped = ptr.dtype.newbyteorder("S")
+    actual = model._model.batch(users, ptr.astype(swapped), ids.astype(swapped), 1, None)
+    assert actual == expected
