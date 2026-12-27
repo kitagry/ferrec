@@ -1,0 +1,233 @@
+import os
+import platform
+import re
+import subprocess
+import sys
+import sysconfig
+import zipfile
+from pathlib import Path
+from tempfile import mkdtemp
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNNER = os.environ["EXPECTED_RUNNER"]
+VERSION = os.environ["EXPECTED_PYTHON"]
+LINUX = RUNNER == "ubuntu-24.04-arm"
+
+
+def run(label, *command, cwd=ROOT):
+    print(label, flush=True)
+    result = subprocess.run(
+        command, check=False, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    )
+    if result.returncode:
+        tests = re.findall(rb"FAILED tests[/\\](test_\w+\.py::test_\w+)", result.stdout)
+        if tests:
+            print("Failed tests:", sorted({t.decode() for t in tests}))
+        raise SystemExit(f"{label} failed ({result.returncode}). Raw output withheld.")
+    return result.stdout
+
+
+def check_host():
+    expected = {
+        "macos-15": ("Darwin", "arm64", "aarch64-apple-darwin"),
+        "macos-15-intel": ("Darwin", "x86_64", "x86_64-apple-darwin"),
+        "windows-2025": ("Windows", "amd64", "x86_64-pc-windows-msvc"),
+        "ubuntu-24.04-arm": ("Linux", "aarch64", "aarch64-unknown-linux-gnu"),
+    }
+    system, machine, triple = expected[RUNNER]
+    if (platform.system(), platform.machine().lower()) != (system, machine):
+        raise SystemExit("Unexpected native architecture")
+    if LINUX and platform.libc_ver()[0] != "glibc":
+        raise SystemExit("Expected glibc")
+    if (
+        sys.implementation.name != "cpython"
+        or sysconfig.get_config_var("Py_GIL_DISABLED")
+        or sys.version_info[:2] != tuple(map(int, VERSION.split(".")))
+    ):
+        raise SystemExit("Unexpected Python runtime")
+    if ("host: " + triple).encode() not in run(
+        "Check Rust host", "rustc", "-vV"
+    ).splitlines():
+        raise SystemExit("Unexpected Rust host")
+
+
+def environment(folder):
+    run("Create isolated environment", sys.executable, "-I", "-m", "venv", folder)
+    return folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def exercise(artifact, folder):
+    py = environment(folder)
+    run(
+        "Install package and binary dependencies",
+        py,
+        "-I",
+        "-m",
+        "pip",
+        "install",
+        "--only-binary=numpy,scipy,pytest",
+        "pytest",
+        artifact,
+        cwd=folder,
+    )
+    run("Check installed dependencies", py, "-I", "-m", "pip", "check", cwd=folder)
+    run(
+        "Verify installed imports",
+        py,
+        "-I",
+        "-c",
+        """import sys,sysconfig,ferrec,ferrec._native,numpy,scipy
+from importlib.metadata import version
+from pathlib import Path
+assert sys.prefix!=sys.base_prefix and not sysconfig.get_config_var("Py_GIL_DISABLED")
+assert all(Path(m.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()) for m in (ferrec,ferrec._native,numpy,scipy))
+assert version("ferrec")=="0.8.0"
+""",
+        cwd=folder,
+    )
+    run(
+        "Exercise all four recommenders",
+        py,
+        "-IB",
+        ROOT / "examples/recommend.py",
+        cwd=folder,
+    )
+    tests = run(
+        "Run numerical and API regressions",
+        py,
+        "-IB",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "tests",
+    )
+    counts = re.findall(rb"\d+ (?:passed|skipped|xfailed)", tests)
+    print("Python tests:", ", ".join(c.decode() for c in counts))
+    if not any(c.endswith(b" passed") for c in counts):
+        raise SystemExit("No passing Python tests")
+
+
+def check_policy(report):
+    verdict = re.search(
+        rb'is consistent with the following platform tag: "manylinux_2_(\d+)_aarch64"\.',
+        b" ".join(report.split()),
+    )
+    if not verdict or int(verdict[1]) > 34:
+        raise SystemExit("Incompatible glibc policy")
+
+
+def main():
+    check_host()
+    work = Path(mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+    os.environ["CARGO_TARGET_DIR"] = str(work / "target")
+    source_tree = work / "src"
+    snapshot = work / "tracked.zip"
+    run(
+        "Export tracked files", "git", "archive", "--format=zip", "-o", snapshot, "HEAD"
+    )
+    with zipfile.ZipFile(snapshot) as archive:
+        if any(i.external_attr >> 28 == 10 for i in archive.infolist()):
+            raise SystemExit("Unexpected symbolic link")
+        archive.extractall(source_tree)
+    tools = environment(work / "tools")
+    deps = ["maturin==1.17.1", "packaging>=24"]
+    if VERSION == "3.10":
+        deps.append("tomli")
+    if LINUX:
+        deps.append("auditwheel>=6")
+    run(
+        "Install build tools",
+        tools,
+        "-I",
+        "-m",
+        "pip",
+        "install",
+        "--only-binary=:all:",
+        *deps,
+    )
+    if VERSION == "3.12":
+        run(
+            "Test Rust including numerical references",
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "ferrec",
+        )
+        run(
+            "Exercise four Rust models",
+            "cargo",
+            "run",
+            "--release",
+            "--locked",
+            "-p",
+            "ferrec",
+            "--example",
+            "recommend",
+        )
+        run("Check Rust package", "cargo", "package", "--locked", "-p", "ferrec")
+    dist = work / "dist"
+    flags = (
+        ["--compatibility", "manylinux_2_34", "--auditwheel", "check"] if LINUX else []
+    )
+    run(
+        "Build native wheel",
+        tools,
+        "-I",
+        "-m",
+        "maturin",
+        "build",
+        "--locked",
+        "--release",
+        "-i",
+        sys.executable,
+        "--out",
+        dist,
+        *flags,
+        cwd=source_tree,
+    )
+    (wheel,) = dist.glob("*.whl")
+    if LINUX:
+        report = run(
+            "Inspect shared libraries and versioned symbols",
+            tools,
+            "-I",
+            "-m",
+            "auditwheel",
+            "show",
+            wheel,
+        )
+        check_policy(report)
+    check = [tools, "-B", ROOT / ".github/ci/verify.py"]
+    run_check(check, wheel)
+    exercise(wheel, work / "wheel")
+    if VERSION == "3.12":
+        run(
+            "Build sdist",
+            tools,
+            "-I",
+            "-m",
+            "maturin",
+            "sdist",
+            "--out",
+            dist,
+            cwd=source_tree,
+        )
+        (archive,) = dist.glob("*.tar.gz")
+        run_check(check, archive)
+        exercise(archive, work / "sdist")
+
+
+def run_check(command, artifact):
+    print("Check archive, attribution and build references", flush=True)
+    if subprocess.run([*command, artifact], check=False).returncode:
+        raise SystemExit("Artifact inspection failed")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        raise SystemExit(f"Native verification failed ({type(exc).__name__})") from None
