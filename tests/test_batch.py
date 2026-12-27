@@ -154,3 +154,12 @@ def test_batch_swapped_indices():
         users, ptr.astype(swapped), ids.astype(swapped), 1, None
     )
     assert actual == expected
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_top_csr_rejects_swapped_values(dtype):
+    model = cp.Model([[1]], [[3], [2]])
+    indices = np.array([0], dtype=np.int32)
+    data = np.array([-0.0], dtype=np.dtype(dtype).newbyteorder("S"))
+    with pytest.raises(TypeError):
+        model._model.top_csr(0, indices, data, 1)

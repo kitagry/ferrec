@@ -71,8 +71,8 @@ impl Indices {
 
 #[derive(FromPyObject)]
 enum Values {
-    Double(PyBuffer<f64>),
-    Single(PyBuffer<f32>),
+    Double(NativeBuffer<f64>),
+    Single(NativeBuffer<f32>),
 }
 
 #[derive(FromPyObject)]
@@ -126,8 +126,8 @@ impl Ranker {
         k: usize,
     ) -> PyResult<Option<Ranking>> {
         match data {
-            Values::Double(b) => self.top_buffer(py, user, ids, b, k),
-            Values::Single(b) => self.top_buffer(py, user, ids, b, k),
+            Values::Double(NativeBuffer(b)) => self.top_buffer(py, user, ids, b, k),
+            Values::Single(NativeBuffer(b)) => self.top_buffer(py, user, ids, b, k),
         }
     }
 }
