@@ -171,6 +171,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ease::normalize_inverse, m)?)?;
     m.add_function(wrap_pyfunction!(ease::rp3_gram, m)?)?;
     m.add_function(wrap_pyfunction!(ease::ease_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(ease::ease_one, m)?)?;
     m.add_function(wrap_pyfunction!(train, m)?)?;
     m.add_function(wrap_pyfunction!(train_bpr, m)?)?;
     m.add_class::<Pool>()?;

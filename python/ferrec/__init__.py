@@ -337,6 +337,26 @@ class _ItemModel:
         _check_structure(history)
         if history.shape[0] != 1:
             raise ValueError("expected one history row")
+        if (
+            type(k) is int
+            and 0 <= k <= 32
+            and type(self) in (EaseModel, RP3BetaModel)
+            and history.shape[1] == len(self.weights)
+            and history.indptr.dtype == np.int32
+            and history.indices.dtype == np.int32
+            and self.weights.dtype == np.float64
+            and self.weights.flags.c_contiguous
+            and history.indptr.flags.aligned
+            and history.indices.flags.aligned
+            and self.weights.flags.aligned
+            and history.data.dtype in (np.float32, np.float64)
+            and history.data.flags.c_contiguous
+            and history.data.flags.aligned
+        ):
+            ids, scores = _native.ease_one(
+                history.indices, history.data, self.weights, k
+            )
+            return np.asarray(ids, dtype=np.int64), np.asarray(scores, dtype=np.float64)
         return self.recommend_batch(history, k)[0]
 
     def recommend_batch(

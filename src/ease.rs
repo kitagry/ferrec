@@ -76,3 +76,47 @@ pub fn ease_batch(
     )
     .map_err(super::invalid)
 }
+
+#[pyfunction]
+pub(super) fn ease_one(
+    py: Python<'_>,
+    ids: super::NativeBuffer<i32>,
+    data: super::Values,
+    weights: super::NativeBuffer<f64>,
+    k: usize,
+) -> PyResult<Ranking> {
+    let n = square(&weights.0)?;
+    match data {
+        super::Values::Single(values) => positive(py, &ids, values)?,
+        super::Values::Double(values) => positive(py, &ids, values)?,
+    }
+    let ids = ids.0.to_vec(py)?;
+    let w = weights.0.as_slice(py).ok_or_else(invalid)?;
+    let len = i32::try_from(ids.len()).map_err(|_| invalid())?;
+    item::rank(&[0, len], &ids, n, w, k, |v| v.get())
+        .map_err(super::invalid)?
+        .pop()
+        .ok_or_else(invalid)
+}
+
+fn positive<T: pyo3::buffer::Element + Into<f64>>(
+    py: Python<'_>,
+    ids: &super::NativeBuffer<i32>,
+    data: super::NativeBuffer<T>,
+) -> PyResult<()> {
+    if ids.0.dimensions() != 1
+        || data.0.dimensions() != 1
+        || ids.0.item_count() != data.0.item_count()
+    {
+        return Err(invalid());
+    }
+    if data.0.as_slice(py).ok_or_else(invalid)?.iter().any(|v| {
+        let x: f64 = v.get().into();
+        !x.is_finite() || x <= 0.
+    }) {
+        return Err(PyValueError::new_err(
+            "expected positive finite interactions",
+        ));
+    }
+    Ok(())
+}
