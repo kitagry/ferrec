@@ -77,7 +77,9 @@ impl System<'_> {
         if matches!(input.len(), 64 | 128) && is_x86_feature_detected!("avx2") {
             unsafe {
                 let args = (input.as_slice(), out.as_mut_slice());
-                if input.len() == 64 {
+                if input.len() == 64 && is_x86_feature_detected!("avx512f") {
+                    self.apply_avx512(row, args, residual)
+                } else if input.len() == 64 {
                     self.apply_avx::<64>(row, args, residual)
                 } else {
                     self.apply_avx::<128>(row, args, residual)
@@ -129,6 +131,45 @@ impl System<'_> {
                 result[k] += scale * col[k];
             }
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    fn apply_avx512(&self, row: Row<'_>, (input, out): (&[f64], &mut [f64]), residual: bool) {
+        use std::arch::x86_64::*;
+        let x: &[f64; 64] = input.try_into().unwrap();
+        let lanes =
+            |col: &[f64; 64]| unsafe { std::mem::transmute::<[f64; 64], [__m512d; 8]>(*col) };
+        let inputs = lanes(x);
+        let mut result = [_mm512_setzero_pd(); 8];
+        for (col, &a) in self.gram.as_slice().as_chunks::<64>().0.iter().zip(x) {
+            let scale = _mm512_set1_pd(if residual { -a } else { a });
+            let values = lanes(col);
+            for k in 0..8 {
+                result[k] = _mm512_add_pd(result[k], _mm512_mul_pd(scale, values[k]));
+            }
+        }
+        let columns = self.y.as_slice().as_chunks::<64>().0;
+        for (&j, &v) in row {
+            if !residual && v.abs() == 1. {
+                continue;
+            }
+            let values = lanes(&columns[j]);
+            let mut sums = _mm512_setzero_pd();
+            for k in 0..8 {
+                sums = _mm512_add_pd(sums, _mm512_mul_pd(values[k], inputs[k]));
+            }
+            // Match the AVX2 reduction tree even if the compiler changes its SIMD reduction order.
+            let [a, b, c, d, e, f, g, h] =
+                unsafe { std::mem::transmute::<__m512d, [f64; 8]>(sums) };
+            let dot = (v.abs() - 1.) * (((a + e) + (c + g)) + ((b + f) + (d + h)));
+            let scale = _mm512_set1_pd(if residual { v.max(0.) - dot } else { dot });
+            for k in 0..8 {
+                result[k] = _mm512_add_pd(result[k], _mm512_mul_pd(scale, values[k]));
+            }
+        }
+        let output: &mut [f64; 64] = out.try_into().unwrap();
+        *output = unsafe { std::mem::transmute::<[__m512d; 8], [f64; 64]>(result) };
     }
 
     fn cg(&self, row: Row<'_>, start: &[f64], steps: usize) -> Result<DVector<f64>> {
@@ -301,4 +342,41 @@ pub fn fit_als(x: &Csr, options: AlsOptions) -> Result<FactorModel> {
         &scaled
     };
     train_als(rows, items, regularization, iterations, None, cg)
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avx512_preserves_avx2_accumulation_order() {
+        if !is_x86_feature_detected!("avx512f") || !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let mut rng = SplitMix64(42);
+        let mut number = || rng.unit() * 2. - 1.;
+        let y = DMatrix::from_fn(64, 503, |_, _| number());
+        let gram = DMatrix::from_fn(64, 64, |_, _| number());
+        let input: Vec<_> = (0..64).map(|_| number()).collect();
+        let ids: Vec<_> = (0..503).step_by(2).collect();
+        let values: Vec<_> = (0..ids.len())
+            .map(|i| [10., -1., 1., 0., -2.5, 0.125][i % 6])
+            .collect();
+        let system = System { y: &y, gram };
+        for n in [0, 1, 2, 3, 4, 7, 8, 9, 31, 64, 127, ids.len()] {
+            let row = Row {
+                ids: &ids[..n],
+                values: &values[..n],
+            };
+            for residual in [false, true] {
+                let mut expected = [0.; 64];
+                let mut actual = [0.; 64];
+                unsafe {
+                    system.apply_avx::<64>(row, (&input, &mut expected), residual);
+                    system.apply_avx512(row, (&input, &mut actual), residual);
+                }
+                assert_eq!(expected.map(f64::to_bits), actual.map(f64::to_bits));
+            }
+        }
+    }
 }

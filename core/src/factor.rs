@@ -1,6 +1,8 @@
 use crate::{Error, Ranking, Result, Rows};
 use rayon::prelude::*;
 const LANES: usize = 16;
+#[cfg(target_arch = "x86_64")]
+const TILE: usize = 8;
 
 pub struct FactorModel {
     users: Rows,
@@ -107,6 +109,23 @@ impl FactorModel {
             }
             self.rank(users[i], &excluded, k)
         };
+        #[cfg(target_arch = "x86_64")]
+        if pool.is_none()
+            && users.len() >= TILE
+            && (1..=32).contains(&k)
+            && is_x86_feature_detected!("avx512f")
+        {
+            let mut output = Vec::with_capacity(users.len());
+            let (tiles, tail) = users.as_chunks::<TILE>();
+            for (t, tile) in tiles.iter().enumerate() {
+                let offsets = &ptr[t * TILE..=t * TILE + TILE];
+                output.extend(unsafe { self.rank_tile(tile, offsets, ids, k)? });
+            }
+            for i in users.len() - tail.len()..users.len() {
+                output.push(compute(i)?);
+            }
+            return Ok(output);
+        }
         let rows = 0..users.len();
         match pool {
             Some(pool) => pool.install(|| rows.into_par_iter().map(compute).collect()),
@@ -115,6 +134,70 @@ impl FactorModel {
     }
 }
 impl FactorModel {
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    fn rank_tile(
+        &self,
+        users: &[usize; TILE],
+        ptr: &[usize],
+        ids: &[usize],
+        k: usize,
+    ) -> Result<[Ranking; TILE]> {
+        use std::arch::x86_64::*;
+        let width = self.users[0].len();
+        let mut weights = vec![[0.; TILE]; width];
+        let mut masks = vec![[0u16; TILE]; self.count.div_ceil(LANES)];
+        for (i, &user) in users.iter().enumerate() {
+            let x = self.users.get(user).ok_or(Error("invalid user"))?;
+            for (w, &a) in weights.iter_mut().zip(x) {
+                w[i] = a;
+            }
+            for &id in &ids[ptr[i]..ptr[i + 1]] {
+                masks[id / LANES][i] |= 1 << (id % LANES);
+            }
+        }
+        if !self.count.is_multiple_of(LANES) {
+            masks
+                .last_mut()
+                .unwrap()
+                .iter_mut()
+                .for_each(|v| *v |= u16::MAX << (self.count % LANES));
+        }
+        let mut best = [(); TILE].map(|_| Vec::with_capacity(k + 1));
+        let mut cutoff = [f64::NEG_INFINITY; TILE];
+        for (index, (block, mask)) in self.blocks.chunks_exact(width).zip(masks).enumerate() {
+            let mut sums = [[_mm512_setzero_pd(); 2]; TILE];
+            for (w, col) in weights.iter().zip(block) {
+                let [lo, hi]: [__m512d; 2] = unsafe { std::mem::transmute(*col) };
+                for i in 0..TILE {
+                    let a = _mm512_set1_pd(w[i]);
+                    sums[i][0] = _mm512_add_pd(sums[i][0], _mm512_mul_pd(a, lo));
+                    sums[i][1] = _mm512_add_pd(sums[i][1], _mm512_mul_pd(a, hi));
+                }
+            }
+            for i in 0..TILE {
+                let scores: [f64; LANES] = unsafe { std::mem::transmute(sums[i]) };
+                for (lane, &score) in scores.iter().enumerate() {
+                    if mask[i] & (1 << lane) != 0 {
+                        continue;
+                    }
+                    if !score.is_finite() {
+                        return Err(Error("score overflow"));
+                    }
+                    if score > cutoff[i] {
+                        let pos = best[i].partition_point(|&(_, s)| s >= score);
+                        best[i].insert(pos, (index * LANES + lane, score));
+                        best[i].truncate(k);
+                        if best[i].len() == k {
+                            cutoff[i] = best[i][k - 1].1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(best.map(|v| v.into_iter().unzip()))
+    }
+
     pub fn rank(&self, user: usize, excluded: &[bool], k: usize) -> Result<Ranking> {
         if excluded.len() != self.count {
             return Err(Error("invalid mask"));
@@ -165,5 +248,43 @@ impl FactorModel {
             best.sort_unstable_by(order);
         }
         Ok(best.into_iter().unzip())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiled_ranking_matches_single_calls() {
+        for width in [1, 7, 64, 65, 128] {
+            let row = |i: usize| {
+                (0..width)
+                    .map(|j| ((i * 23 + j * 7) % 31) as f64 / 13. - 1.)
+                    .collect()
+            };
+            let model =
+                FactorModel::new((0..11).map(row).collect(), (0..67).map(row).collect()).unwrap();
+            let users = [8, 2, 0, 3, 0, 4, 7, 10, 9, 5, 1, 3, 2, 0, 8, 5, 10];
+            let ptr: Vec<_> = (0..=users.len()).map(|i| 3 * i).collect();
+            let ids: Vec<_> = users.iter().flat_map(|&i| [66, i, i]).collect();
+            for k in [0, 1, 10, 32, 33, 70] {
+                let batch = model.recommend_batch(&users, &ptr, &ids, k).unwrap();
+                for (i, &u) in users.iter().enumerate() {
+                    assert_eq!(batch[i], model.recommend(u, &[66, u], k).unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tiled_ranking_rejects_only_visible_overflow() {
+        let model = FactorModel::new(vec![vec![f64::MAX]], vec![vec![-2.]; 17]).unwrap();
+        let ids: Vec<_> = (0..8).flat_map(|_| 0..17).collect();
+        let ptr: Vec<_> = (0..=8).map(|i| 17 * i).collect();
+        let empty = model.recommend_batch(&[0; 8], &ptr, &ids, 10).unwrap();
+        assert!(empty.iter().all(|r| r.0.is_empty()));
+        assert!(model.recommend_batch(&[0; 8], &[0; 9], &[], 10).is_err());
+        assert!(model.recommend_batch(&[1; 8], &[0; 9], &[], 10).is_err());
     }
 }

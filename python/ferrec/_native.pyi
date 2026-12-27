@@ -15,8 +15,8 @@ class Ranker:
     def batch(
         self,
         users: list[int],
-        ptr: list[int],
-        ids: list[int],
+        ptr: list[int] | NDArray[np.int32],
+        ids: list[int] | NDArray[np.int32],
         k: int,
         pool: Pool | None,
     ) -> list[tuple[list[int], list[float]]]: ...

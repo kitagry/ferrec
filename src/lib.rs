@@ -29,6 +29,40 @@ impl Pool {
     }
 }
 
+#[derive(FromPyObject)]
+enum Indices {
+    Int32(PyBuffer<i32>),
+    Other(Vec<usize>),
+}
+
+impl Indices {
+    fn into_vec(self, py: Python<'_>) -> PyResult<Vec<usize>> {
+        match self {
+            Self::Int32(b) if b.dimensions() == 1 => {
+                if let Some(slice) = b.as_slice(py) {
+                    Ok(slice.iter().map(|v| v.get() as usize).collect())
+                } else {
+                    Ok(b.to_vec(py)?.into_iter().map(|v| v as usize).collect())
+                }
+            }
+            Self::Int32(_) => Err(PyValueError::new_err("expected one-dimensional indices")),
+            Self::Other(v) => Ok(v),
+        }
+    }
+}
+
+#[derive(FromPyObject)]
+enum Values {
+    Double(PyBuffer<f64>),
+    Single(PyBuffer<f32>),
+}
+
+#[derive(FromPyObject)]
+enum Confidence {
+    Double(PyBuffer<f64>),
+    Other(Vec<f64>),
+}
+
 #[pyclass]
 struct Ranker(FactorModel);
 
@@ -55,11 +89,13 @@ impl Ranker {
         &self,
         py: Python<'_>,
         users: Vec<usize>,
-        ptr: Vec<usize>,
-        ids: Vec<usize>,
+        ptr: Indices,
+        ids: Indices,
         k: usize,
         pool: Option<&Pool>,
     ) -> PyResult<Vec<Ranking>> {
+        let ptr = ptr.into_vec(py)?;
+        let ids = ids.into_vec(py)?;
         py.allow_threads(|| self.0.batch(&users, &ptr, &ids, k, pool.map(|p| &p.0)))
             .map_err(invalid)
     }
@@ -68,7 +104,23 @@ impl Ranker {
         py: Python<'_>,
         user: usize,
         ids: PyBuffer<i32>,
-        data: PyBuffer<f32>,
+        data: Values,
+        k: usize,
+    ) -> PyResult<Option<Ranking>> {
+        match data {
+            Values::Double(b) => self.top_buffer(py, user, ids, b, k),
+            Values::Single(b) => self.top_buffer(py, user, ids, b, k),
+        }
+    }
+}
+
+impl Ranker {
+    fn top_buffer<T: pyo3::buffer::Element + Into<f64>>(
+        &self,
+        py: Python<'_>,
+        user: usize,
+        ids: PyBuffer<i32>,
+        data: PyBuffer<T>,
         k: usize,
     ) -> PyResult<Option<Ranking>> {
         let (Some(ids), Some(data)) = (ids.as_slice(py), data.as_slice(py)) else {
@@ -85,7 +137,7 @@ impl Ranker {
             if *slot {
                 return Ok(None);
             }
-            let value = v.get();
+            let value = v.get().into();
             if !value.is_finite() {
                 return Err(PyValueError::new_err("nonfinite interactions"));
             }
@@ -151,15 +203,24 @@ impl Initial {
 #[pyfunction(signature=(ptr,ids,data,items,reg,iterations,*,pool=None,cg=None))]
 fn train(
     py: Python<'_>,
-    ptr: Vec<usize>,
-    ids: Vec<usize>,
-    data: Vec<f64>,
+    ptr: Indices,
+    ids: Indices,
+    data: Confidence,
     items: Initial,
     reg: f64,
     iterations: usize,
     pool: Option<&Pool>,
     cg: Option<(Initial, usize)>,
 ) -> PyResult<Ranker> {
+    let ptr = ptr.into_vec(py)?;
+    let ids = ids.into_vec(py)?;
+    let data = match data {
+        Confidence::Double(b) if b.dimensions() == 1 => b.to_vec(py)?,
+        Confidence::Double(_) => {
+            return Err(PyValueError::new_err("expected one-dimensional values"))
+        }
+        Confidence::Other(v) => v,
+    };
     let items = items.into_matrix(py)?;
     let cg = cg
         .map(|(x, steps)| x.into_matrix(py).map(|x| (x, steps)))

@@ -64,7 +64,9 @@ def _normalize(row: csr_matrix) -> csr_matrix:
     return row
 
 
-def _batch_indices(known: csr_matrix) -> tuple[list[int], list[int]]:
+def _batch_indices(
+    known: csr_matrix,
+) -> tuple[list[int], list[int]] | tuple[NDArray[np.int32], NDArray[np.int32]]:
     if known.dtype.kind == "f" and known.dtype.itemsize > 8:
         _check_indices(known)
         ptr = [0]
@@ -74,6 +76,8 @@ def _batch_indices(known: csr_matrix) -> tuple[list[int], list[int]]:
             ptr.append(len(ids))
         return ptr, ids
     rows = _normalize(known)
+    if rows.indptr.dtype == rows.indices.dtype == np.int32:
+        return rows.indptr, rows.indices
     return rows.indptr.tolist(), rows.indices.tolist()
 
 
@@ -135,7 +139,7 @@ class Model:
         result = None
         if (
             known.indices.dtype == np.int32
-            and known.dtype == np.float32
+            and known.dtype in (np.float32, np.float64)
             and known.indices.flags.aligned
             and known.data.flags.aligned
         ):
