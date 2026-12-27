@@ -29,6 +29,58 @@ impl Pool {
     }
 }
 
+struct NativeBuffer<T: pyo3::buffer::Element>(PyBuffer<T>);
+
+impl<T: pyo3::buffer::Element> FromPyObject<'_> for NativeBuffer<T> {
+    fn extract_bound(obj: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let buffer = PyBuffer::<T>::get(obj)?;
+        // PyO3 can accept a swapped buffer whose bytes would be read in native order.
+        let swapped = match buffer.format().to_bytes().first() {
+            Some(b'>' | b'!') => cfg!(target_endian = "little"),
+            Some(b'<') => cfg!(target_endian = "big"),
+            _ => false,
+        };
+        if swapped {
+            return Err(PyValueError::new_err("expected native byte order"));
+        }
+        Ok(Self(buffer))
+    }
+}
+
+#[derive(FromPyObject)]
+enum Indices {
+    Int32(NativeBuffer<i32>),
+    Other(Vec<usize>),
+}
+
+impl Indices {
+    fn into_vec(self, py: Python<'_>) -> PyResult<Vec<usize>> {
+        match self {
+            Self::Int32(NativeBuffer(b)) if b.dimensions() == 1 => {
+                if let Some(slice) = b.as_slice(py) {
+                    Ok(slice.iter().map(|v| v.get() as usize).collect())
+                } else {
+                    Ok(b.to_vec(py)?.into_iter().map(|v| v as usize).collect())
+                }
+            }
+            Self::Int32(_) => Err(PyValueError::new_err("expected one-dimensional indices")),
+            Self::Other(v) => Ok(v),
+        }
+    }
+}
+
+#[derive(FromPyObject)]
+enum Values {
+    Double(NativeBuffer<f64>),
+    Single(NativeBuffer<f32>),
+}
+
+#[derive(FromPyObject)]
+enum Confidence {
+    Double(NativeBuffer<f64>),
+    Other(Vec<f64>),
+}
+
 #[pyclass]
 struct Ranker(FactorModel);
 
@@ -55,11 +107,13 @@ impl Ranker {
         &self,
         py: Python<'_>,
         users: Vec<usize>,
-        ptr: Vec<usize>,
-        ids: Vec<usize>,
+        ptr: Indices,
+        ids: Indices,
         k: usize,
         pool: Option<&Pool>,
     ) -> PyResult<Vec<Ranking>> {
+        let ptr = ptr.into_vec(py)?;
+        let ids = ids.into_vec(py)?;
         py.allow_threads(|| self.0.batch(&users, &ptr, &ids, k, pool.map(|p| &p.0)))
             .map_err(invalid)
     }
@@ -68,7 +122,23 @@ impl Ranker {
         py: Python<'_>,
         user: usize,
         ids: PyBuffer<i32>,
-        data: PyBuffer<f32>,
+        data: Values,
+        k: usize,
+    ) -> PyResult<Option<Ranking>> {
+        match data {
+            Values::Double(NativeBuffer(b)) => self.top_buffer(py, user, ids, b, k),
+            Values::Single(NativeBuffer(b)) => self.top_buffer(py, user, ids, b, k),
+        }
+    }
+}
+
+impl Ranker {
+    fn top_buffer<T: pyo3::buffer::Element + Into<f64>>(
+        &self,
+        py: Python<'_>,
+        user: usize,
+        ids: PyBuffer<i32>,
+        data: PyBuffer<T>,
         k: usize,
     ) -> PyResult<Option<Ranking>> {
         let (Some(ids), Some(data)) = (ids.as_slice(py), data.as_slice(py)) else {
@@ -85,7 +155,7 @@ impl Ranker {
             if *slot {
                 return Ok(None);
             }
-            let value = v.get();
+            let value = v.get().into();
             if !value.is_finite() {
                 return Err(PyValueError::new_err("nonfinite interactions"));
             }
@@ -151,15 +221,24 @@ impl Initial {
 #[pyfunction(signature=(ptr,ids,data,items,reg,iterations,*,pool=None,cg=None))]
 fn train(
     py: Python<'_>,
-    ptr: Vec<usize>,
-    ids: Vec<usize>,
-    data: Vec<f64>,
+    ptr: Indices,
+    ids: Indices,
+    data: Confidence,
     items: Initial,
     reg: f64,
     iterations: usize,
     pool: Option<&Pool>,
     cg: Option<(Initial, usize)>,
 ) -> PyResult<Ranker> {
+    let ptr = ptr.into_vec(py)?;
+    let ids = ids.into_vec(py)?;
+    let data = match data {
+        Confidence::Double(NativeBuffer(b)) if b.dimensions() == 1 => b.to_vec(py)?,
+        Confidence::Double(_) => {
+            return Err(PyValueError::new_err("expected one-dimensional values"))
+        }
+        Confidence::Other(v) => v,
+    };
     let items = items.into_matrix(py)?;
     let cg = cg
         .map(|(x, steps)| x.into_matrix(py).map(|x| (x, steps)))

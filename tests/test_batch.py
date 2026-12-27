@@ -120,3 +120,46 @@ def test_mixed_integer_users():
     model = cp.Model([[1], [-1]], [[1], [2]])
     result = model.recommend_batch([np.int64(0), np.uint64(1)], csr_matrix((2, 2)))
     assert [ids.tolist() for ids, _ in result] == [[1, 0], [0, 1]]
+
+
+def test_batch_indices_avoid_python_int_copies():
+    x = csr_matrix(np.eye(8, dtype=np.float64))
+    ptr, ids = cp._batch_indices(x)
+    assert isinstance(ptr, np.ndarray) and isinstance(ids, np.ndarray)
+    np.testing.assert_array_equal(ptr, x.indptr)
+    np.testing.assert_array_equal(ids, x.indices)
+
+
+def test_double_precision_known_row():
+    model = cp.Model([[1]], [[3], [2], [1]])
+    data = np.array([1e-200, 0.0])
+    indices = np.array([0, 1], dtype=np.int32)
+    ids, _ = model._model.top_csr(0, indices, data, 2)
+    assert ids == [1, 2]
+    x = csr_matrix((data, indices, [0, 2]), shape=(1, 3))
+    np.testing.assert_array_equal(model.recommend(0, x, 2)[0], ids)
+    x.data[1] = np.nan
+    with pytest.raises(ValueError):
+        model.recommend(0, x)
+
+
+def test_batch_swapped_indices():
+    model = cp.Model([[1.0]], [[2.0], [3.0]])
+    users = [0] * 8
+    ptr = np.arange(9, dtype=np.int32)
+    ids = np.arange(8, dtype=np.int32) % 2
+    expected = model._model.batch(users, ptr, ids, 1, None)
+    swapped = ptr.dtype.newbyteorder("S")
+    actual = model._model.batch(
+        users, ptr.astype(swapped), ids.astype(swapped), 1, None
+    )
+    assert actual == expected
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_top_csr_rejects_swapped_values(dtype):
+    model = cp.Model([[1]], [[3], [2]])
+    indices = np.array([0], dtype=np.int32)
+    data = np.array([-0.0], dtype=np.dtype(dtype).newbyteorder("S"))
+    with pytest.raises(TypeError):
+        model._model.top_csr(0, indices, data, 1)

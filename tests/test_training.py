@@ -127,3 +127,29 @@ def test_small_scale_cg():
         np.testing.assert_allclose(
             model.item_factors, user / (user**2 + 1e-3), rtol=1e-6
         )
+
+
+@pytest.mark.parametrize("field", ["indices", "indptr", "data"])
+def test_swapped_csr_buffers(field):
+    x = csr_matrix([[0.0, 2.0]])
+    expected = cp.fit(x, iterations=1, factors=1)
+    values = getattr(x, field)
+    setattr(x, field, values.astype(values.dtype.newbyteorder("S")))
+    actual = cp.fit(x, iterations=1, factors=1)
+    np.testing.assert_array_equal(actual.user_factors, expected.user_factors)
+    np.testing.assert_array_equal(actual.item_factors, expected.item_factors)
+
+
+@pytest.mark.parametrize("field", ["indices", "indptr", "data"])
+def test_native_train_swapped_sequences(field):
+    args = {
+        "indptr": np.array([0, 1], dtype=np.int32),
+        "indices": np.array([1], dtype=np.int32),
+        "data": np.array([2.0]),
+    }
+    expected = cp._native.train(*args.values(), [[1.0], [2.0]], 0.1, 1)
+    a = args[field]
+    args[field] = a.astype(a.dtype.newbyteorder("S"))
+    actual = cp._native.train(*args.values(), [[1.0], [2.0]], 0.1, 1)
+    np.testing.assert_array_equal(actual.users, expected.users)
+    np.testing.assert_array_equal(actual.items, expected.items)
