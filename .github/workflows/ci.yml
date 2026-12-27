@@ -27,7 +27,9 @@ jobs:
           python -m pip install maturin==1.17.1 pytest packaging
           dist="$RUNNER_TEMP/dist"
           maturin build --locked --release -i python --out "$dist"
-          maturin sdist --out "$dist"
+          src="$(mktemp -d)"
+          git archive HEAD | tar -x -C "$src"
+          (cd "$src" && maturin sdist --out "$dist")
           python -B .github/ci/test_notices.py "$dist"
           python -m pip install "$dist"/*.whl
           python -m pytest -q
