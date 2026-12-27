@@ -1,0 +1,61 @@
+name: Native package checks
+on:
+  push:
+    branches: [ci/native-platforms]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Test all regular CPython versions from 3.10 to 3.14
+        type: boolean
+        default: false
+      intel:
+        description: Include Intel macOS
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: ${{ matrix.os }} / CPython ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: >-
+          ${{ fromJSON((github.event_name == 'push' || inputs.intel) &&
+          '["macos-15","windows-2025","ubuntu-24.04-arm","macos-15-intel"]' ||
+          '["macos-15","windows-2025","ubuntu-24.04-arm"]') }}
+        python: >-
+          ${{ fromJSON((github.event_name == 'push' || inputs.full) &&
+          '["3.10","3.11","3.12","3.13","3.14"]' || '["3.12"]') }}
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      VECLIB_MAXIMUM_THREADS: "1"
+      RAYON_NUM_THREADS: "1"
+      CARGO_BUILD_JOBS: "2"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_INPUT: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ (matrix.os == 'macos-15' || matrix.os == 'ubuntu-24.04-arm') && 'arm64' || 'x64' }}
+      - name: Check native builds in clean environments
+        env:
+          EXPECTED_RUNNER: ${{ matrix.os }}
+          EXPECTED_PYTHON: ${{ matrix.python }}
+        run: python -B .github/ci/native.py
