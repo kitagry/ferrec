@@ -254,3 +254,33 @@ def test_sparse_batch_cutoff(users, total):
         expected, values = model.recommend(row)
         np.testing.assert_array_equal(indices, expected)
         np.testing.assert_array_equal(scores, values)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_native_single_history_validation(dtype):
+    ids = np.array([3, 1, 1], dtype=np.int32)
+    values = np.ones(3, dtype=dtype)
+    weights = np.eye(5)
+    assert cp._native.ease_one(ids, values, weights, 2) == ([0, 2], [0.0, 0.0])
+    with pytest.raises((ValueError, TypeError)):
+        cp._native.ease_one(
+            ids, values.astype(values.dtype.newbyteorder("S")), weights, 2
+        )
+    with pytest.raises(ValueError):
+        cp._native.ease_one(ids, values[:2], weights, 2)
+    for invalid in (0.0, -1.0, np.nan, np.inf):
+        values[0] = invalid
+        with pytest.raises(ValueError):
+            cp._native.ease_one(ids, values, weights, 0)
+
+
+@pytest.mark.parametrize("cls", [cp.EaseModel, cp.RP3BetaModel])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int64])
+def test_single_matches_batch_for_unsorted_history(cls, dtype):
+    model = cls(np.random.default_rng(5).standard_normal((45, 45)))
+    x = csr_matrix((np.ones(4, dtype=dtype), [2, 0, 2, 1], [0, 4]), shape=(1, 45))
+    for k in (0, 1, 10, 32, 33):
+        single = model.recommend(x, k)
+        batch = model.recommend_batch(x, k)[0]
+        for actual, expected in zip(single, batch, strict=True):
+            np.testing.assert_array_equal(actual, expected)

@@ -54,6 +54,12 @@ def train_bpr(
 def ease_gram(
     ptr: NDArray[np.int32], ids: NDArray[np.int32], out: NDArray[np.float64]
 ) -> None: ...
+def ease_one(
+    ids: NDArray[np.int32],
+    data: NDArray[np.float32] | NDArray[np.float64],
+    weights: NDArray[np.float64],
+    k: int,
+) -> tuple[list[int], list[float]]: ...
 def ease_batch(
     ptr: NDArray[np.int32],
     ids: NDArray[np.int32],

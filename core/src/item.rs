@@ -239,6 +239,10 @@ fn add_tiled<T>(
     for first in (0..n).step_by(PANEL) {
         let end = n.min(first + PANEL);
         for (out, history) in scores.chunks_exact_mut(n).zip(&mut remaining) {
+            // Defer short panels to avoid rewriting every score for just a few additions.
+            if end < n && history.get(7).is_none_or(|&i| i as usize >= end) {
+                continue;
+            }
             let split = history.partition_point(|&i| (i as usize) < end);
             let (panel, left) = history.split_at(split);
             *history = left;
@@ -399,6 +403,28 @@ mod tests {
                     let expected = row.iter().fold(0., |s, &i| s + weights[i as usize * n + j]);
                     assert_eq!(*score, expected);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_history_reaches_last_panel() {
+        let n = 521;
+        let weights: Vec<_> = (0..n * n)
+            .map(|i| [1e16, 1., -1e16, 0.25, 3.][i % 5])
+            .collect();
+        let histories: Vec<Vec<i32>> = (0..=32)
+            .map(|len| (0..len).map(|i| i * 13).collect())
+            .collect();
+        let rows: Vec<_> = histories.iter().map(Vec::as_slice).collect();
+        let mut out = vec![0.; n * rows.len()];
+        add_tiled(&mut out, &weights, &rows, n, |x| *x);
+        for (row, result) in rows.iter().zip(out.chunks_exact(n)) {
+            for (j, &v) in result.iter().enumerate() {
+                assert_eq!(
+                    v,
+                    row.iter().fold(0., |s, &i| s + weights[i as usize * n + j])
+                );
             }
         }
     }
