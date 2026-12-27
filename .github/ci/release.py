@@ -30,7 +30,9 @@ def route(repo, event, ref, created, sha, main, tag):
 
 
 def check_versions(project, core, binding, locked, mode):
-    expected = [("ferrec", VERSION), ("ferrec-python", VERSION)]
+    require(mode in ("publish", "check"))
+    target = VERSION if mode == "publish" else project["version"]
+    expected = [("ferrec", target), ("ferrec-python", target)]
     packages = [c for c in locked if c["name"] in {"ferrec", "ferrec-python"}]
     for items in ([project, binding], [core, binding], packages):
         require(sorted((c["name"], c["version"]) for c in items) == expected)

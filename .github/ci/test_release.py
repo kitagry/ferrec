@@ -42,6 +42,23 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.check_versions(project, core, binding, locked, "publish")
 
+    def test_check_uses_declared_version_only_for_rehearsal(self):
+        project = {"name": "ferrec", "version": "0.8.0"}
+        binding = dict(project, name="ferrec-python")
+        args = (project, project, binding, [project, binding])
+        release.check_versions(*args, "check")
+        for mode in ("publish", "", "invalid"):
+            with self.assertRaises(ValueError):
+                release.check_versions(*args, mode)
+        with self.assertRaises(ValueError):
+            release.check_versions(
+                dict(project, version="0.0.1"),
+                project,
+                binding,
+                [project, binding],
+                "check",
+            )
+
     def test_incomplete_set(self):
         with TemporaryDirectory() as tmp, self.assertRaises(ValueError):
             release.assemble(Path(tmp), Path(tmp) / "dist")
