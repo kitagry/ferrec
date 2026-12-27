@@ -17,7 +17,7 @@ On MovieLens 1M, this build of ferrec trained ALS and BPR in roughly half the ti
 | BPR | ferrec (source) | 0.510 | 35.5 | 63,922 | 90.3 | 0.044630 | 0.190770 |
 | BPR | implicit 0.7.3 | 1.098 | 65.2 | 37,444 | 88.2 | 0.045050 | 0.191241 |
 
-ALS returned the same ordered top ten for all 1,119 users at each seed. BPR rankings differed, with slightly higher mean Recall and NDCG for implicit. These results are for the source build with AVX-512F enabled at runtime. On x86-64, ferrec uses this path for 64-factor conjugate gradient ALS with AVX2 and for single-threaded ranking in groups of eight users with k ≤ 32. Other CPUs use fallback paths. Timings depend on hardware and workload.
+ALS returned the same ordered top ten for all 1,119 users at each seed. BPR rankings differed, with slightly higher mean Recall and NDCG for implicit. These results are for the source build with AVX-512F enabled at runtime. On x86-64, ferrec uses this path for 64-factor conjugate gradient ALS with AVX2 and for single-threaded ranking in groups of eight users with 1 ≤ k ≤ 32. Other CPUs use fallback paths. Timings depend on hardware and workload.
 
 <details>
 <summary>Reproduce the CPU benchmark</summary>

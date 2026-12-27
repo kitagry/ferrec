@@ -29,16 +29,34 @@ impl Pool {
     }
 }
 
+struct NativeBuffer<T: pyo3::buffer::Element>(PyBuffer<T>);
+
+impl<T: pyo3::buffer::Element> FromPyObject<'_> for NativeBuffer<T> {
+    fn extract_bound(obj: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let buffer = PyBuffer::<T>::get(obj)?;
+        // PyO3 can accept a swapped buffer whose bytes would be read in native order.
+        let swapped = match buffer.format().to_bytes().first() {
+            Some(b'>' | b'!') => cfg!(target_endian = "little"),
+            Some(b'<') => cfg!(target_endian = "big"),
+            _ => false,
+        };
+        if swapped {
+            return Err(PyValueError::new_err("expected native byte order"));
+        }
+        Ok(Self(buffer))
+    }
+}
+
 #[derive(FromPyObject)]
 enum Indices {
-    Int32(PyBuffer<i32>),
+    Int32(NativeBuffer<i32>),
     Other(Vec<usize>),
 }
 
 impl Indices {
     fn into_vec(self, py: Python<'_>) -> PyResult<Vec<usize>> {
         match self {
-            Self::Int32(b) if b.dimensions() == 1 => {
+            Self::Int32(NativeBuffer(b)) if b.dimensions() == 1 => {
                 if let Some(slice) = b.as_slice(py) {
                     Ok(slice.iter().map(|v| v.get() as usize).collect())
                 } else {
@@ -59,7 +77,7 @@ enum Values {
 
 #[derive(FromPyObject)]
 enum Confidence {
-    Double(PyBuffer<f64>),
+    Double(NativeBuffer<f64>),
     Other(Vec<f64>),
 }
 
@@ -215,7 +233,7 @@ fn train(
     let ptr = ptr.into_vec(py)?;
     let ids = ids.into_vec(py)?;
     let data = match data {
-        Confidence::Double(b) if b.dimensions() == 1 => b.to_vec(py)?,
+        Confidence::Double(NativeBuffer(b)) if b.dimensions() == 1 => b.to_vec(py)?,
         Confidence::Double(_) => {
             return Err(PyValueError::new_err("expected one-dimensional values"))
         }
