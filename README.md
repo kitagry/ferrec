@@ -8,14 +8,14 @@ Both libraries train ALS and BPR from Python. Choose ferrec for a standalone Rus
 
 ### MovieLens 1M · Python · one CPU thread
 
-On MovieLens 1M, this build of ferrec trained ALS and BPR in roughly half the time of implicit. It also had lower single-user p95 latency and higher batch throughput for both models. **implicit used less peak memory.**
+On MovieLens 1M, this build of ferrec trained ALS in 48% less time and BPR in 41% less time than implicit. It also had lower single-user p95 latency and higher batch throughput for both models. **implicit used less peak memory.**
 
 | Model | Library | Fit (s) | Single p95 (µs) | Batch (users/s) | Peak RSS (MiB) | Recall@10 | NDCG@10 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ALS | ferrec (source) | 0.246 | 32.5 | 63,619 | 100.6 | 0.046714 | 0.158905 |
-| ALS | implicit 0.7.3 | 0.506 | 51.6 | 40,192 | 87.6 | 0.046714 | 0.158905 |
-| BPR | ferrec (source) | 0.486 | 32.6 | 64,880 | 90.4 | 0.044630 | 0.190770 |
-| BPR | implicit 0.7.3 | 1.048 | 61.4 | 38,124 | 88.1 | 0.045050 | 0.191241 |
+| ALS | ferrec (source) | 0.262 | 35.1 | 60,482 | 100.9 | 0.046714 | 0.158905 |
+| ALS | implicit 0.7.3 | 0.506 | 52.4 | 38,874 | 87.5 | 0.046714 | 0.158905 |
+| BPR | ferrec (source) | 0.448 | 32.8 | 65,783 | 90.3 | 0.044630 | 0.190770 |
+| BPR | implicit 0.7.3 | 0.761 | 54.4 | 42,271 | 88.2 | 0.045050 | 0.191241 |
 
 ALS returned the same ordered top ten for all 1,119 users at each seed. BPR rankings differed, with slightly higher mean Recall and NDCG for implicit. These results are for the source build with AVX-512F enabled at runtime. On x86-64, ferrec uses this path for 64-factor conjugate gradient ALS with AVX2 and for single-threaded ranking in groups of eight users with 1 ≤ k ≤ 32. Other CPUs use fallback paths. Timings depend on hardware and workload.
 
