@@ -215,3 +215,42 @@ def test_sparse_batch():
     batch = m.recommend_batch(rows, 1)
     np.testing.assert_array_equal(batch[0], [[0], [0]])
     np.testing.assert_array_equal(batch[7], [[511], [1]])
+
+
+@pytest.mark.parametrize("cls", [cp.EaseModel, cp.RP3BetaModel])
+@pytest.mark.parametrize("users", [7, 8, 255, 256, 257])
+def test_history_order_at_block_boundaries(cls, users):
+    n = 259
+    weights = np.zeros((n, n))
+    weights[:4, 4:] = np.array([1e16, 1, -1e16, 1])[:, None]
+    weights[3, -1] = 2
+    model = cls(weights)
+    ids = np.tile([2, 0, 3, 2, 1], users)
+    x = csr_matrix((np.ones(ids.size), ids, np.arange(users + 1) * 5), (users, n))
+    for result in [model.recommend(x[0], 3), *model.recommend_batch(x, 3)]:
+        np.testing.assert_array_equal(result[0], [258, 4, 5])
+        np.testing.assert_array_equal(result[1], [2, 1, 1])
+
+
+def test_overflow_in_excluded_scores():
+    weights = np.zeros((3, 3))
+    weights[:2, 0] = np.finfo(float).max
+    model = cp.EaseModel(weights)
+    x = csr_matrix(np.tile([1, 1, 0], (8, 1)))
+    with pytest.raises(ValueError):
+        model.recommend_batch(x, 1)
+    assert all(not len(ids) for ids, _ in model.recommend_batch(x, 0))
+    assert not len(model.recommend(csr_matrix([[1, 1, 1]]))[0])
+
+
+@pytest.mark.parametrize("users,total", [(7, 32), (8, 31), (8, 32), (8, 33), (8, 96)])
+def test_sparse_batch_cutoff(users, total):
+    rng = np.random.default_rng(7)
+    model = cp.EaseModel(rng.standard_normal((32, 32)))
+    ptr = np.linspace(0, total, users + 1, dtype=np.int32)
+    ids = np.concatenate([np.arange(size) for size in np.diff(ptr)])
+    x = csr_matrix((np.ones(total), ids, ptr), shape=(users, 32))
+    for row, (indices, scores) in zip(x, model.recommend_batch(x), strict=True):
+        expected, values = model.recommend(row)
+        np.testing.assert_array_equal(indices, expected)
+        np.testing.assert_array_equal(scores, values)

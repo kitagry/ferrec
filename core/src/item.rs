@@ -189,10 +189,25 @@ fn add<T>(
 ) {
     if rows.len() < 8 || rows.iter().map(|row| row.len()).sum::<usize>() < n {
         for (scores, row) in scores.chunks_exact_mut(n).zip(rows) {
-            let (full, rest) = row.as_chunks::<4>();
+            let (full, rest) = row.as_chunks::<8>();
             let column = |i: i32| &weights[i as usize * n..][..n];
-            for &[a, b, c, d] in full {
-                let (a, b, c, d) = (column(a), column(b), column(c), column(d));
+            for group in full {
+                let [a, b, c, d, e, f, g, h] = group.map(column);
+                for z in 0..n {
+                    scores[z] = scores[z]
+                        + read(&a[z])
+                        + read(&b[z])
+                        + read(&c[z])
+                        + read(&d[z])
+                        + read(&e[z])
+                        + read(&f[z])
+                        + read(&g[z])
+                        + read(&h[z]);
+                }
+            }
+            let (fours, rest) = rest.as_chunks::<4>();
+            for group in fours {
+                let [a, b, c, d] = group.map(column);
                 for k in 0..n {
                     scores[k] = scores[k] + read(&a[k]) + read(&b[k]) + read(&c[k]) + read(&d[k]);
                 }
@@ -206,31 +221,62 @@ fn add<T>(
         }
         return;
     }
-    let mut targets = vec![Vec::new(); n];
-    for (u, row) in rows.iter().enumerate() {
-        for &i in *row {
-            targets[i as usize].push(u * n);
-        }
-    }
-    let active: Vec<_> = weights
-        .chunks_exact(n)
-        .zip(targets)
-        .filter(|(_, users)| !users.is_empty())
-        .collect();
-    for offset in (0..n).step_by(256) {
-        let size = (n - offset).min(256);
-        for (w, users) in &active {
-            let segment = &w[offset..offset + size];
-            for &start in users {
-                for (s, v) in scores[start + offset..start + offset + size]
-                    .iter_mut()
-                    .zip(segment)
-                {
-                    *s += read(v);
+    add_tiled(scores, weights, rows, n, read);
+}
+
+#[inline(always)]
+fn add_tiled<T>(
+    scores: &mut [f64],
+    weights: &[T],
+    rows: &[&[i32]],
+    n: usize,
+    read: impl Fn(&T) -> f64 + Copy,
+) {
+    const WIDTH: usize = 64;
+    const PANEL: usize = 128;
+    let mut remaining = rows.to_vec();
+    // Visit source IDs in ascending order to preserve the sum for each user.
+    for first in (0..n).step_by(PANEL) {
+        let end = n.min(first + PANEL);
+        for (out, history) in scores.chunks_exact_mut(n).zip(&mut remaining) {
+            let split = history.partition_point(|&i| (i as usize) < end);
+            let (panel, left) = history.split_at(split);
+            *history = left;
+            if panel.is_empty() {
+                continue;
+            }
+            let (full, tail) = out.as_chunks_mut::<WIDTH>();
+            for (j, sum) in full.iter_mut().enumerate() {
+                let mut values = *sum;
+                for &i in panel {
+                    let w = &weights[i as usize * n + j * WIDTH..][..WIDTH];
+                    for a in 0..WIDTH {
+                        values[a] += read(&w[a]);
+                    }
+                }
+                *sum = values;
+            }
+            for &i in panel {
+                let end = (i as usize + 1) * n;
+                let w = &weights[end - tail.len()..end];
+                for (a, b) in tail.iter_mut().zip(w) {
+                    *a += read(b);
                 }
             }
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+fn add_wide<T>(
+    scores: &mut [f64],
+    weights: &[T],
+    rows: &[&[i32]],
+    n: usize,
+    read: impl Fn(&T) -> f64 + Copy,
+) {
+    add(scores, weights, rows, n, read)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -250,7 +296,7 @@ fn top(scores: &mut [f64], row: &[i32], k: usize) -> Result<Ranking> {
     if count == 0 {
         return Ok((vec![], vec![]));
     }
-    if scores.iter().any(|s| !s.is_finite()) {
+    if !scores.iter().fold(true, |ok, s| ok & s.is_finite()) {
         return Err(Error("nonfinite EASE scores"));
     }
     for &i in row {
@@ -312,7 +358,11 @@ pub fn rank<T>(
         let rows = rows.iter().map(|r| r.as_ref()).collect::<Vec<_>>();
         let mut scores = vec![0.; rows.len() * n];
         #[cfg(target_arch = "x86_64")]
-        if is_x86_feature_detected!("avx2") {
+        if is_x86_feature_detected!("avx512f") {
+            unsafe {
+                add_wide(&mut scores, weights, &rows, n, read);
+            }
+        } else if is_x86_feature_detected!("avx2") {
             unsafe {
                 add_avx(&mut scores, weights, &rows, n, read);
             }
@@ -326,4 +376,30 @@ pub fn rank<T>(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiled_sums_keep_history_order() {
+        for n in [31, 64, 127, 128, 129, 257, 517] {
+            let weights: Vec<_> = (0..n * n)
+                .map(|i| [1e16, 1., -1e16, 0.25, 3.][i % 5])
+                .collect();
+            let histories: Vec<Vec<i32>> = (0..256)
+                .map(|u| (0..n as i32).filter(|i| (u + i) % 5 < 2).collect())
+                .collect();
+            let rows: Vec<_> = histories.iter().map(Vec::as_slice).collect();
+            let mut scores = vec![0.; n * rows.len()];
+            add_tiled(&mut scores, &weights, &rows, n, |v| *v);
+            for (row, result) in rows.iter().zip(scores.chunks_exact(n)) {
+                for (j, score) in result.iter().enumerate() {
+                    let expected = row.iter().fold(0., |s, &i| s + weights[i as usize * n + j]);
+                    assert_eq!(*score, expected);
+                }
+            }
+        }
+    }
 }
