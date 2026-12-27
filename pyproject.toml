@@ -7,7 +7,7 @@ name = "ferrec"
 version = "0.0.1"
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY.txt"]
 description = "CPU recommenders for implicit feedback with a Rust core"
 classifiers = ["Private :: Do Not Upload"]
 requires-python = ">=3.10"

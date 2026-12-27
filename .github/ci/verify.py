@@ -72,7 +72,28 @@ def paths(names):
         )
 
 
+def notices(data, packages):
+    expected = []
+    for dep in packages:
+        if dep["name"] in ("ferrec", "ferrec-python") and "source" not in dep:
+            continue
+        require(
+            dep.get("source") == "registry+https://github.com/rust-lang/crates.io-index"
+        )
+        expected.append(f"Crate: {dep['name']} {dep['version']} {dep['checksum']}")
+    text = data.replace(b"\r\n", b"\n")
+    headers = [line for line in text.decode().splitlines() if line.startswith("Crate:")]
+    require(expected and sorted(headers) == sorted(expected))
+    # The digest covers the reviewed license bodies as well as their attribution.
+    require(
+        hashlib.sha256(text).hexdigest()
+        == "35dc848fffb9a19467c541a6e4065dca2f58d7d139c1b05132d77abcc3d3cafb"
+    )
+
+
 def inspect_files(files, root):
+    notice = (root / "THIRD_PARTY.txt").read_bytes().replace(b"\r\n", b"\n")
+    notices(notice, tomllib.loads((root / "Cargo.lock").read_text())["package"])
     license_text = (root / "LICENSE").read_bytes().splitlines()
     require(license_text == (root / "core/LICENSE").read_bytes().splitlines())
     hints = [str(root), str(Path.home())] + [
@@ -84,6 +105,8 @@ def inspect_files(files, root):
     for name, data in files.items():
         if PurePosixPath(name).name == "LICENSE":
             require(data.splitlines() == license_text)
+        if PurePosixPath(name).name == "THIRD_PARTY.txt":
+            require(data.replace(b"\r\n", b"\n") == notice)
         normalized = data.lower().replace(b"\\", b"/").replace(b"//", b"/")
         reference = (
             any(p in normalized for p in fingerprints) or b"file:/" in normalized
@@ -118,7 +141,8 @@ def check_private(declared, actual):
 def metadata(data):
     m = BytesParser().parsebytes(data)
     require(m["Name"] == "ferrec" and m["Version"] == RELEASE)
-    require(m["License-Expression"] == "MIT" and m["License-File"] == "LICENSE")
+    require(m["License-Expression"] == "MIT")
+    require(sorted(m.get_all("License-File", [])) == ["LICENSE", "THIRD_PARTY.txt"])
     check_private(PROJECT.get("classifiers", []), m.get_all("Classifier", []))
     require(
         m["Requires-Python"] == ">=3.10"
@@ -214,6 +238,7 @@ def contents(path, root, tags):
             "METADATA",
             "RECORD",
             "licenses/LICENSE",
+            "licenses/THIRD_PARTY.txt",
             "sboms/ferrec-python.cyclonedx.json",
         )
     }
@@ -265,6 +290,7 @@ def sdist(path, root):
         "Cargo.toml",
         "Cargo.lock",
         "LICENSE",
+        "THIRD_PARTY.txt",
         "README.md",
         "pyproject.toml",
         "benchmark.py",
@@ -277,6 +303,10 @@ def sdist(path, root):
             if p.is_file() and "__pycache__" not in p.parts
         )
     require(expected == set(files))
+    require(
+        tomllib.loads(files["Cargo.lock"].decode())
+        == tomllib.loads((root / "Cargo.lock").read_text())
+    )
     project = tomllib.loads(files["pyproject.toml"].decode())["project"]
     require(project["version"] == RELEASE)
     check_private(PROJECT.get("classifiers", []), project.get("classifiers", []))
