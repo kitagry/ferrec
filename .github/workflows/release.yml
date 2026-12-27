@@ -1,0 +1,130 @@
+name: Release to PyPI
+on:
+  push:
+    tags: [v0.0.1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.policy.outputs.mode }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - run: python -B .github/ci/test_release.py
+      - id: policy
+        run: python -B .github/ci/release.py gate
+
+  build:
+    needs: gate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      VECLIB_MAXIMUM_THREADS: "1"
+      RAYON_NUM_THREADS: "1"
+      CARGO_BUILD_JOBS: "2"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_INPUT: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ (matrix.os == 'macos-15' || matrix.os == 'ubuntu-24.04-arm') && 'arm64' || 'x64' }}
+      - name: Build and test the distributions
+        env:
+          EXPECTED_RUNNER: ${{ matrix.os }}
+          EXPECTED_PYTHON: ${{ matrix.python }}
+          RELEASE_MODE: ${{ needs.gate.outputs.mode }}
+        run: python -B .github/ci/native.py
+      - if: needs.gate.outputs.mode == 'publish'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: checked-${{ matrix.os }}-${{ matrix.python }}
+          path: ${{ runner.temp }}/checked/
+          retention-days: 1
+          if-no-files-found: error
+
+  collect:
+    needs: [gate, build]
+    if: needs.gate.outputs.mode == 'publish'
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact: ${{ steps.bundle.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: checked-*
+          path: ${{ runner.temp }}/incoming
+          digest-mismatch: error
+      - name: Verify the complete set without rebuilding
+        env:
+          RELEASE_MODE: publish
+        run: |
+          python -m pip install --only-binary=:all: packaging==25.0
+          python -B .github/ci/release.py collect
+      - id: bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-distributions
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [gate, collect]
+    if: >-
+      github.repository == 'kitagry/ferrec' && github.event_name == 'push' &&
+      github.ref == 'refs/tags/v0.0.1' && needs.gate.outputs.mode == 'publish' &&
+      needs.collect.outputs.artifact != ''
+    environment: pypi
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.collect.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+          digest-mismatch: error
+      - name: Recheck the release tag and main after environment approval
+        shell: bash
+        run: |
+          refs=$(git ls-remote https://github.com/kitagry/ferrec.git refs/heads/main refs/tags/v0.0.1 'refs/tags/v0.0.1^{}')
+          test "$(awk '$2 == "refs/heads/main" {print $1}' <<< "$refs")" = "$GITHUB_SHA"
+          tag=$(awk '$2 == "refs/tags/v0.0.1" {t=$1} $2 == "refs/tags/v0.0.1^{}" {c=$1} END {print c ? c : t}' <<< "$refs")
+          test "$tag" = "$GITHUB_SHA"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          verbose: false

@@ -19,10 +19,10 @@ else:
 from packaging.tags import sys_tags
 from packaging.utils import parse_wheel_filename
 
-
 ROOT = Path(__file__).resolve().parents[2]
 with (ROOT / "pyproject.toml").open("rb") as manifest:
-    RELEASE = tomllib.load(manifest)["project"]["version"]
+    PROJECT = tomllib.load(manifest)["project"]
+RELEASE = PROJECT["version"]
 
 
 def require(ok):
@@ -30,11 +30,18 @@ def require(ok):
         raise ValueError("Package invariant failed")
 
 
+def publishing():
+    mode = os.environ.get("RELEASE_MODE", "")
+    require(mode in ("", "check", "publish"))
+    return mode == "publish"
+
+
 def check_tag(name, runner, version):
     package, release, build, tags = parse_wheel_filename(name)
     require(package == "ferrec" and str(release) == RELEASE and not build)
     abi = "cp" + version.replace(".", "")
     pattern = {
+        "ubuntu-24.04": r"manylinux_2_34_x86_64",
         "ubuntu-24.04-arm": r"manylinux_2_34_aarch64",
         "windows-2025": r"win_amd64",
         "macos-15": r"macosx_\d+_\d+_arm64",
@@ -72,12 +79,24 @@ def inspect_files(files, root):
         os.environ.get(k, "") for k in ("RUNNER_TEMP", "CARGO_HOME", "RUSTUP_HOME")
     ]
     fingerprints = {p.replace("\\", "/").lower().encode() for p in hints if len(p) > 3}
+    publish = publishing()
     found = 0
     for name, data in files.items():
         if PurePosixPath(name).name == "LICENSE":
             require(data.splitlines() == license_text)
         normalized = data.lower().replace(b"\\", b"/").replace(b"//", b"/")
-        found += any(p in normalized for p in fingerprints) or b"file:/" in normalized
+        reference = (
+            any(p in normalized for p in fingerprints) or b"file:/" in normalized
+        )
+        if publish:
+            require(not reference)
+            require(
+                not re.search(
+                    rb"(?<![a-z0-9_-])file:\S|/(?:home|users|tmp|nix/store)/",
+                    normalized,
+                )
+            )
+        found += reference
     if found:
         print(
             f"::warning::Build environment references in {found} entries. Keep this build private.",
@@ -85,11 +104,22 @@ def inspect_files(files, root):
         )
 
 
+def check_private(declared, actual):
+    def private(values):
+        return sorted(
+            c.strip() for c in values if c.strip().lower().startswith("private")
+        )
+
+    expected = private(declared)
+    require(private(actual) == expected)
+    require(not publishing() or not expected)
+
+
 def metadata(data):
     m = BytesParser().parsebytes(data)
     require(m["Name"] == "ferrec" and m["Version"] == RELEASE)
     require(m["License-Expression"] == "MIT" and m["License-File"] == "LICENSE")
-    require("Private :: Do Not Upload" in m.get_all("Classifier", []))
+    check_private(PROJECT.get("classifiers", []), m.get_all("Classifier", []))
     require(
         m["Requires-Python"] == ">=3.10"
         and set(m.get_all("Requires-Dist")) == {"numpy>=1.24", "scipy>=1.10"}
@@ -120,6 +150,17 @@ def attribution(data, root):
         if "checksum" in c
     }
     require(hashes and hashes == pinned)
+    if publishing():
+        # Pin the reviewed attribution without embedding third-party contact details.
+        credits = sorted(
+            (c["name"], c.get("author"), c["licenses"]) for c in components
+        )
+        digest = hashlib.sha256(
+            json.dumps(credits, sort_keys=True).encode()
+        ).hexdigest()
+        require(
+            digest == "02f31a5fb3d5d0de39a68bb81d21fb45fa71980d2357bbe02da57ea35db43b1a"
+        )
     crates = components + [package]
     names = {c["bom-ref"]: c["name"] for c in crates}
     locked = lock["package"]
@@ -236,6 +277,9 @@ def sdist(path, root):
             if p.is_file() and "__pycache__" not in p.parts
         )
     require(expected == set(files))
+    project = tomllib.loads(files["pyproject.toml"].decode())["project"]
+    require(project["version"] == RELEASE)
+    check_private(PROJECT.get("classifiers", []), project.get("classifiers", []))
     metadata(files["PKG-INFO"])
     inspect_files(files, root)
 
