@@ -217,6 +217,7 @@ def main():
         )
         (archive,) = dist.glob("*.tar.gz")
         run_check(check, archive)
+        os.environ["CARGO_TARGET_DIR"] = str(work / "sdist-target")
         exercise(archive, work / "sdist")
 
 
