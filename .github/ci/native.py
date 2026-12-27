@@ -140,6 +140,43 @@ def export_checked(mode, temp, artifacts):
             out.write(data)
 
 
+def encoded_rustflags(env, paths):
+    flags = env.get("CARGO_ENCODED_RUSTFLAGS")
+    if flags is None:
+        flags = "\x1f".join(filter(None, env.get("RUSTFLAGS", "").split(" ")))
+    args = [flags] if flags else []
+    # rustc uses the last matching prefix, so remap children after their parents.
+    for path, label in sorted(paths.items(), key=lambda pair: len(pair[0].parts)):
+        if not path.is_absolute() or "\x1f" in str(path):
+            raise ValueError("Invalid remap path")
+        variants = {str(path), path.as_posix()}
+        if path.drive and not str(path).startswith("\\\\"):
+            variants.add("\\\\?\\" + str(path))
+        for prefix in sorted(variants):
+            args.append(f"--remap-path-prefix={prefix}={label}")
+    return "\x1f".join(args)
+
+
+def configure_remap(work):
+    home = Path.home()
+    sysroot = run("Locate Rust sysroot", "rustc", "--print", "sysroot").decode().strip()
+    roots = {
+        home: "local",
+        Path(os.environ.get("CARGO_HOME", home / ".cargo")): "cargo",
+        Path(os.environ.get("RUSTUP_HOME", home / ".rustup")): "rustup",
+        Path(sysroot): "rust",
+        ROOT: "workspace",
+        work.parent: "runner",
+        work: "build",
+        work / "src": "src",
+    }
+    paths = {}
+    for path, label in roots.items():
+        paths[path.absolute()] = label
+        paths[path.resolve()] = label
+    os.environ["CARGO_ENCODED_RUSTFLAGS"] = encoded_rustflags(os.environ, paths)
+
+
 def main():
     mode = os.environ.get("RELEASE_MODE", "")
     if mode not in ("", "check", "publish"):
@@ -156,6 +193,8 @@ def main():
         if any(i.external_attr >> 28 == 10 for i in archive.infolist()):
             raise SystemExit("Unexpected symbolic link")
         archive.extractall(source_tree)
+    if mode in ("check", "publish"):
+        configure_remap(work)
     tools = environment(work / "tools")
     deps = ["maturin==1.17.1", "packaging>=24"]
     if VERSION == "3.10":
@@ -214,6 +253,10 @@ def main():
         cwd=source_tree,
     )
     (wheel,) = dist.glob("*.whl")
+    if mode in ("check", "publish"):
+        import portable
+
+        wheel = portable.normalize(wheel)
     snapshots = []
     if mode == "publish":
         snapshots.append((wheel, wheel.read_bytes()))
