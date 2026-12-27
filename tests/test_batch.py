@@ -150,5 +150,7 @@ def test_batch_swapped_indices():
     ids = np.arange(8, dtype=np.int32) % 2
     expected = model._model.batch(users, ptr, ids, 1, None)
     swapped = ptr.dtype.newbyteorder("S")
-    actual = model._model.batch(users, ptr.astype(swapped), ids.astype(swapped), 1, None)
+    actual = model._model.batch(
+        users, ptr.astype(swapped), ids.astype(swapped), 1, None
+    )
     assert actual == expected
